@@ -8,6 +8,10 @@
   suggests an unused placeholder when it distinguishes the colliding files.
 
 ### Added
+- `@folderCounter` and `@projectCounter` number selected matches in preview
+  order, with optional leading zeroes.
+- Saved sorting options for folder traversal and ascending or descending
+  file order by name, modification date, size or extension.
 - Recursive folder loading with an optional top-level filter, relative path
   previews, folder captures in input schemas, and `@dir` and `@folder` output
   variables for sorting files or preserving their folders.

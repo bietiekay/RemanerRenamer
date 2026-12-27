@@ -374,6 +374,38 @@ select:focus,
   font-size: 0.82rem;
 }
 
+.counter-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.counter-buttons .button {
+  width: auto;
+  color: var(--accent-dark);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+}
+
+.order-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+@media (min-width: 981px) and (max-width: 1210px), (max-width: 780px) {
+  .order-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 400px) {
+  .order-options {
+    grid-template-columns: 1fr;
+  }
+}
+
 .capture-list {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -437,6 +469,11 @@ select:focus,
 .status-pill.warning {
   background: var(--warning-soft);
   color: var(--warning);
+}
+
+.status-pill.skipped {
+  background: var(--bg);
+  color: var(--muted);
 }
 
 .table-wrap {
@@ -508,6 +545,13 @@ tbody tr.row-blocked {
 .folder-path {
   display: block;
   color: var(--muted);
+}
+
+.sort-value {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font: 0.8rem/1.4 system-ui, sans-serif;
 }
 
 .preview-panel input[type="checkbox"] {

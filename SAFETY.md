@@ -10,8 +10,9 @@ filesystem write access and does not rename files directly.
 No file contents or rename data are uploaded to a server, processed remotely, or
 stored on a server. The app handles filenames locally in the browser.
 
-Input schemas, output schemas, and replacement rules may be saved in browser
-storage on the same device for convenience.
+Schemas, replacement rules, sort options and counter digits may be saved in
+browser storage on the same device. The script uses the paths shown in the
+preview. It does not recompute the order or counters when you run it.
 
 The browser usually does not expose the selected folder's absolute path. The
 app removes the picker root once and shows source and target paths relative to

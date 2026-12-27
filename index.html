@@ -73,6 +73,11 @@
           <label class="field-label" for="outputSchema" data-i18n="schema.output.label">New path relative to the selected folder</label>
           <input id="outputSchema" class="text-input" type="text" autocomplete="off" spellcheck="false">
           <p class="schema-hint">Use <code>/</code> to sort files into folders or <code>@dir/</code> to keep the original folders.</p>
+          <div class="counter-buttons" role="group" aria-label="Insert a counter into the output schema">
+            <button type="button" class="button secondary-button mini-button" data-counter="folderCounter" title="Insert the number within the source folder">@folderCounter</button>
+            <button type="button" class="button secondary-button mini-button" data-counter="projectCounter" title="Insert the number across all folders">@projectCounter</button>
+          </div>
+          <p class="schema-hint">Click to insert a counter. Number selected matches per source folder or across the project in preview order.</p>
           <div class="message warning" id="moveNotice" hidden>
             Files from subfolders will move to the selected folder.
             <button type="button" class="text-link" id="keepFoldersButton">Keep original folders</button>
@@ -130,6 +135,44 @@
             <span class="status-pill blocked">Blocked</span>
             <span class="status-pill warning">Warning</span>
           </div>
+        </div>
+
+        <div class="order-options" role="group" aria-label="File order and counters">
+          <label class="field-group">
+            <span data-i18n="order.sortBy">Sort files by</span>
+            <select id="sortBy">
+              <option value="name">Name</option>
+              <option value="modified">Date modified</option>
+              <option value="size">Size</option>
+              <option value="extension">Extension</option>
+            </select>
+          </label>
+          <label class="field-group">
+            <span data-i18n="order.direction">Direction</span>
+            <select id="sortDirection">
+              <option value="asc">Ascending</option>
+              <option value="desc">Descending</option>
+            </select>
+          </label>
+          <label class="field-group">
+            <span data-i18n="order.folders">Folder order</span>
+            <select id="folderOrder">
+              <option value="asc">Path A–Z</option>
+              <option value="desc">Path Z–A</option>
+              <option value="global">Across all folders</option>
+            </select>
+          </label>
+          <label class="field-group">
+            <span data-i18n="order.digits">Counter digits</span>
+            <select id="counterDigits">
+              <option value="1">1 digit (1)</option>
+              <option value="2">2 digits (01)</option>
+              <option value="3">3 digits (001)</option>
+              <option value="4">4 digits (0001)</option>
+              <option value="5">5 digits (00001)</option>
+              <option value="6">6 digits (000001)</option>
+            </select>
+          </label>
         </div>
 
         <div class="table-wrap">
@@ -193,8 +236,25 @@ Result:   01052026 - Das ist ein.mp4</code></pre>
 @basename   original filename without extension
 @filename   original full filename
 @dir        original folder path (Artist/Album)
-@folder     immediate folder name (Album)</code></pre>
+@folder     immediate folder name (Album)
+@folderCounter   number within this source folder
+@projectCounter  number across the whole project</code></pre>
             <p>They can also be written with braces, such as <code>@{ext}</code>.</p>
+          </section>
+
+          <section class="syntax-section">
+            <h3>Numbering files</h3>
+            <p>Both counters start at 1 and follow the preview. Only selected matches count. Set <strong>Counter digits</strong> to 2 to get 01, 02, …, 99, 100.</p>
+            <pre><code>Input:  %title
+Output: @dir/@projectCounter-@folderCounter @filename
+
+A/Track 2.mp3  → A/01-01 Track 2.mp3
+A/Track 10.mp3 → A/02-02 Track 10.mp3
+B/Track 1.mp3  → B/03-01 Track 1.mp3</code></pre>
+            <p>Choose the order of the source folders and the order of the files inside each one. Choose <strong>Across all folders</strong> to sort all files together. Each folder still has its own counter. Date modified uses the last change time reported by the browser.</p>
+            <p>For one episode sequence per season folder, review the order and use two digits.</p>
+            <pre><code>Input:  S%{season}D%{disc}T%{track}
+Output: @dir/S0%{season}E@folderCounter.@ext</code></pre>
           </section>
 
           <section class="syntax-section">

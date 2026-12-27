@@ -75,6 +75,27 @@ try {
   assert.equal(read("keep/me.txt"), "keep");
   for (const name of [left, right, "injected"]) assert.equal(fs.existsSync(name), false);
 
+  const tracks = ["Season 1/S1D1T06.mp4", "Season 2/S2D1T06.mp4", "Season 1/S1D2T06.mp4"];
+  const numbered = createRenamePlan({
+    files: tracks.map((filename, index) => {
+      write(filename, filename);
+      return createFileEntryFromBrowserFile({
+        name: path.basename(filename), webkitRelativePath: "selected/" + filename, lastModified: index + 1
+      }, index);
+    }),
+    sortBy: "modified", sortDirection: "desc", folderOrder: "global", counterDigits: 2,
+    inputSchema: "S%{season}D%{disc}T%{track}",
+    outputSchema: "@dir/@projectCounter-S0%{season}E@folderCounter.@ext"
+  });
+  assert.equal(numbered.validation.canGenerateScript, true);
+  assert.equal(run(numbered.items).status, 0);
+  for (const filename of tracks) assert.equal(read(filename), filename);
+  const renameTracks = run(numbered.items, "--force");
+  assert.equal(renameTracks.status, 0, renameTracks.stderr);
+  assert.equal(read("Season 1/01-S01E01.mp4"), tracks[2]);
+  assert.equal(read("Season 2/02-S02E01.mp4"), tracks[1]);
+  assert.equal(read("Season 1/03-S01E02.mp4"), tracks[0]);
+
   write("A/one.txt", "one");
   write("B/two.txt", "two");
   const swap = run([pair("A/one.txt", "B/two.txt"), pair("B/two.txt", "A/one.txt")], "--force");

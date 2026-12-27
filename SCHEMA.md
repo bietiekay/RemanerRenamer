@@ -108,11 +108,13 @@ Project 50 % complete
 Output schemas can use system variables:
 
 ```text
-@ext       original extension without dot
-@basename  original filename without extension
-@filename  original full filename
-@dir       original relative folder path (Live/2026)
-@folder    immediate containing folder name (2026)
+@ext             original extension without dot
+@basename        original filename without extension
+@filename        original full filename
+@dir             original relative folder path (Live/2026)
+@folder          immediate containing folder name (2026)
+@folderCounter   position within the source folder
+@projectCounter  position across the whole project
 ```
 
 System variables can also be delimited with braces:
@@ -123,6 +125,8 @@ System variables can also be delimited with braces:
 @{filename}
 @{dir}
 @{folder}
+@{folderCounter}
+@{projectCounter}
 ```
 
 For top-level files, `@dir` and `@folder` are empty. When either variable
@@ -131,6 +135,40 @@ For example, `Archive/@dir/@filename` maps `Track.mp3` to `Archive/Track.mp3`
 and `Live/2026/Track.mp3` to `Archive/Live/2026/Track.mp3`.
 
 `@n` is reserved for future conflict numbering and is not available in v1.
+
+## Counters and sorting
+
+Both counters start at 1 and count only selected files that match the input
+schema. Each full source folder path has its own `@folderCounter`, even when
+two folders have the same name or their files move to one destination.
+`@projectCounter` advances across all folders. Repeating a variable in the
+same output uses the same number.
+
+**Counter digits** sets a minimum width from 1 (the default) to 6. A width
+of 2 gives `01`, `02`, …, `99`, `100`. With folders and names in ascending
+order, both counters can appear in the same path.
+
+```text
+Input:  %title
+Output: @dir/@{projectCounter}-@{folderCounter} @filename
+
+A/Track 2.mp3  -> A/01-01 Track 2.mp3
+A/Track 10.mp3 -> A/02-02 Track 10.mp3
+B/Track 1.mp3  -> B/03-01 Track 1.mp3
+```
+
+By default the app lists root files first, then folders by ascending path.
+Descending folder order puts root files last. Choose
+**Across all folders** to sort every file together. Each folder keeps its
+own count even when files from different folders are interleaved.
+
+Sort files by name, date modified, size or extension in either direction.
+Names sort naturally, so `Track 2` precedes `Track 10` in ascending order.
+Date sorting uses the last modification time reported by the browser.
+Ties are resolved by name and then by path.
+
+Changing the order or selection recalculates both counters. The generated
+script uses the previewed paths in the same order.
 
 ## Extension Modes
 

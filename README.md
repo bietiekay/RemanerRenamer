@@ -28,16 +28,15 @@ The repository also includes a helper script for the same local server:
 
 1. Choose a folder. **Include subfolders** is on by default.
 2. Enter an input schema for current filenames or relative paths.
-3. Review captured placeholders.
+3. Review captured placeholders and choose the folder and file order.
 4. Enter an output schema for the target paths, relative to the chosen folder.
 5. Review the preview table and deselect files that should not be included.
 6. Generate, copy, or download `rename.sh`.
 7. Run the script inside the chosen folder once without `--force`.
 8. Run it again with `--force` only after reviewing the dry run.
 
-The browser remembers the input schema, output schema, and replacement rules on
-the same device. Use the syntax guide link in the app for an in-place reference
-with examples.
+The browser remembers your schemas, replacement rules, sorting options and
+counter digits on the same device. The in-app syntax guide includes examples.
 
 ```bash
 cd "/path/to/your/folder"
@@ -79,6 +78,25 @@ input such as `%title` and choose the output that fits your goal.
 folders** to prefix your output with `@dir/`. Duplicate targets block the script
 until you change the schema or the selection. **Select ready** lets you work
 with matching files when other files have a different layout.
+
+### Number episodes within each season
+
+When each season has its own folder, `@folderCounter` starts at 1 in each
+season. Sort by **Name** ascending and set **Counter digits** to 2 for
+two-digit episode numbers.
+
+```text
+Input:  S%{season}D%{disc}T%{track}
+Output: @dir/S0%{season}E@folderCounter.@ext
+
+Season 1/S1D1T06.mp4 -> Season 1/S01E01.mp4
+Season 1/S1D2T06.mp4 -> Season 1/S01E02.mp4
+Season 2/S2D1T06.mp4 -> Season 2/S02E01.mp4
+```
+
+Check the preview against the episode order you want. The app numbers selected
+matches in preview order. Use `@projectCounter` for one sequence across all
+folders, which would give these three files `01`, `02` and `03`.
 
 ### Date parts
 
@@ -223,6 +241,7 @@ tests use disposable files in a temporary directory.
 ```bash
 node tests/logic.test.js
 node tests/nested.test.js
+node tests/counters.test.js
 node tests/script.test.js
 ```
 

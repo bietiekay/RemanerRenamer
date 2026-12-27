@@ -6,6 +6,10 @@
     "folder.title": "Folder",
     "folder.choose": "Choose folder",
     "folder.includeSubfolders": "Include subfolders",
+    "order.sortBy": "Sort files by",
+    "order.direction": "Direction",
+    "order.folders": "Folder order",
+    "order.digits": "Counter digits",
     "schema.input.title": "Input schema",
     "schema.input.label": "Existing filename or relative path",
     "schema.output.title": "Output schema",
@@ -22,7 +26,9 @@
   const DEFAULT_OUTPUT_SCHEMA = "%{c}%{b}%{a} - %{title}.@ext";
   const SCHEMA_STORAGE_KEY = "remanerRenamer.schemas.v1";
   const REPLACEMENT_STORAGE_KEY = "remanerRenamer.replacements.v1";
-  const SUPPORTED_SYSTEM_VARIABLES = new Set(["ext", "basename", "filename", "dir", "folder"]);
+  const ORDER_STORAGE_KEY = "remanerRenamer.order.v1";
+  const COUNTER_VARIABLES = ["folderCounter", "projectCounter"];
+  const SUPPORTED_SYSTEM_VARIABLES = new Set(["ext", "basename", "filename", "dir", "folder", ...COUNTER_VARIABLES]);
   const RESERVED_SYSTEM_VARIABLES = new Set(["n"]);
   const INVALID_PATH_SEGMENT_CHARS = /[<>:"\\|?*\u0000-\u001f\u007f]/;
   const WINDOWS_RESERVED_NAMES = new Set([
@@ -509,9 +515,53 @@
     return caseSensitivity === "insensitive" ? String(value).normalize("NFC").toLowerCase() : String(value);
   }
 
+  function normalizeOrder(options = {}) {
+    const digits = Number(options?.counterDigits);
+    return {
+      sortBy: ["modified", "size", "extension"].includes(options?.sortBy) ? options.sortBy : "name",
+      sortDirection: options?.sortDirection === "desc" ? "desc" : "asc",
+      folderOrder: ["desc", "global"].includes(options?.folderOrder) ? options.folderOrder : "asc",
+      counterDigits: Number.isInteger(digits) && digits >= 1 && digits <= 6 ? digits : 1
+    };
+  }
+
+  const naturalOrder = new Intl.Collator("en", { numeric: true, sensitivity: "accent" });
+
+  function compareNames(a, b) {
+    // Break collation ties (e.g. 1 vs 01) independently of the picker's order.
+    return naturalOrder.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+  }
+
+  function orderFiles(files, { sortBy, sortDirection, folderOrder }) {
+    const direction = sortDirection === "desc" ? -1 : 1;
+    const byFolder = folderOrder !== "global";
+    const entries = files.map((file) => ({ file, dir: getDirectory(file.relativePath) }));
+    entries.sort((a, b) => {
+      if (byFolder && a.dir !== b.dir) {
+        return compareNames(a.dir, b.dir) * (folderOrder === "desc" ? -1 : 1);
+      }
+
+      const left = a.file;
+      const right = b.file;
+      let primary;
+      switch (sortBy) {
+        case "modified": primary = left.lastModified - right.lastModified; break;
+        case "size": primary = left.sizeBytes - right.sizeBytes; break;
+        case "extension": primary = naturalOrder.compare(left.extension, right.extension); break;
+        default: primary = compareNames(left.name, right.name);
+      }
+      return primary * direction || compareNames(left.name, right.name) || compareNames(a.dir, b.dir);
+    });
+    return entries.map((entry) => entry.file);
+  }
+
   function createBasePlanItems(files, inputParse, outputParse, request, schemaErrors) {
     const items = [];
     const matcher = buildMatcher(inputParse.tokens, request.caseSensitivity);
+    const usesCounters = outputParse.systemVariables.some((name) => COUNTER_VARIABLES.includes(name));
+    const folderCounts = new Map();
+    let projectCount = 0;
+    const formatCounter = (number) => String(number).padStart(request.counterDigits, "0");
 
     files.forEach((file) => {
       const selected = file.selected !== false;
@@ -520,6 +570,8 @@
         selected,
         sourceName: file.name,
         sourceRelativePath: file.relativePath ?? file.name,
+        lastModified: file.lastModified,
+        sizeBytes: file.sizeBytes,
         targetName: null,
         rawTargetRelativePath: null,
         targetRelativePath: null,
@@ -555,6 +607,19 @@
 
       item.matched = true;
       item.captures = match.captures;
+      if (selected) {
+        const dir = item.systemVariables.dir;
+        const folderCount = (folderCounts.get(dir) || 0) + 1;
+        folderCounts.set(dir, folderCount);
+        projectCount += 1;
+        item.systemVariables.folderCounter = formatCounter(folderCount);
+        item.systemVariables.projectCounter = formatCounter(projectCount);
+      } else if (usesCounters) {
+        // A deselected file has no position in the sequence or numbered target.
+        items.push(item);
+        return;
+      }
+
       item.rawTargetRelativePath = renderOutput(outputParse.tokens, item.captures, item.systemVariables);
       item.targetRelativePath = applyReplacementRulesToTargetPath(item.rawTargetRelativePath, request.replacements);
       item.targetName = getFilename(item.targetRelativePath);
@@ -725,6 +790,7 @@
 
   function createRenamePlan(request) {
     const files = request.files || [];
+    const order = normalizeOrder(request);
     const inputSchema = request.inputSchema || "";
     const outputSchema = request.outputSchema || "";
     const extensionMode = request.extensionMode || "preserve";
@@ -759,7 +825,9 @@
     const inScope = request.includeSubfolders === false
       ? files.filter((file) => !getDirectory(file.relativePath))
       : files;
-    const items = createBasePlanItems(inScope, inputParse, outputParse, { extensionMode, replacements, caseSensitivity }, schemaErrors);
+    const items = createBasePlanItems(orderFiles(inScope, order), inputParse, outputParse, {
+      extensionMode, replacements, caseSensitivity, counterDigits: order.counterDigits
+    }, schemaErrors);
     const duplicates = schemaErrors.length ? [] : applyConflictDetection(items, files, caseSensitivity);
     const validation = summarizePlan(items, schemaErrors, schemaWarnings);
     validation.duplicateMessage = describeDuplicateTargets(duplicates, inputParse, outputParse, replacements, caseSensitivity);
@@ -771,6 +839,7 @@
       replacements,
       extensionMode,
       caseSensitivity,
+      ...order,
       items,
       validation,
       inputTokens: inputParse.tokens,
@@ -1114,6 +1183,22 @@ echo "Done."
     }
   }
 
+  function loadStoredOrder(storage) {
+    try {
+      return normalizeOrder(JSON.parse(storage?.getItem(ORDER_STORAGE_KEY) || "{}"));
+    } catch (error) {
+      return normalizeOrder();
+    }
+  }
+
+  function saveStoredOrder(storage, order) {
+    try {
+      storage?.setItem(ORDER_STORAGE_KEY, JSON.stringify(normalizeOrder(order)));
+    } catch (error) {
+      // The current selection still applies when storage is disabled.
+    }
+  }
+
   function getLocalStorage(doc) {
     try {
       return doc.defaultView ? doc.defaultView.localStorage : null;
@@ -1133,6 +1218,7 @@ echo "Done."
       outputSchema: storedSchemas.outputSchema,
       extensionMode: "preserve",
       caseSensitivity: "insensitive",
+      order: loadStoredOrder(storage),
       replacements: loadReplacementRules(storage),
       selectedIds: new Set(),
       lastScript: ""
@@ -1153,6 +1239,10 @@ echo "Done."
       syntaxHelpCloseButton: doc.getElementById("syntaxHelpCloseButton"),
       extensionMode: doc.getElementById("extensionMode"),
       caseSensitivity: doc.getElementById("caseSensitivity"),
+      sortBy: doc.getElementById("sortBy"),
+      sortDirection: doc.getElementById("sortDirection"),
+      folderOrder: doc.getElementById("folderOrder"),
+      counterDigits: doc.getElementById("counterDigits"),
       schemaMessages: doc.getElementById("schemaMessages"),
       replacementSummary: doc.getElementById("replacementSummary"),
       replacementRulesList: doc.getElementById("replacementRulesList"),
@@ -1177,9 +1267,20 @@ echo "Done."
 
     els.inputSchema.value = state.inputSchema;
     els.outputSchema.value = state.outputSchema;
+    for (const key of Object.keys(state.order)) {
+      const field = els[key];
+      field.value = state.order[key];
+      field.addEventListener("change", () => {
+        state.order = normalizeOrder({ ...state.order, [key]: field.value });
+        saveStoredOrder(storage, state.order);
+        clearGeneratedScript();
+        render();
+      });
+    }
 
     function getCurrentPlan({ selectAll = false } = {}) {
       return createRenamePlan({
+        ...state.order,
         files: state.files.map((file) => ({ ...file, selected: selectAll || state.selectedIds.has(file.id) })),
         includeSubfolders: els.includeSubfolders.checked,
         inputSchema: state.inputSchema,
@@ -1242,7 +1343,8 @@ echo "Done."
 
     function renderCaptures(plan) {
       els.capturePreview.innerHTML = "";
-      const item = plan.items.find((candidate) => candidate.matched) || null;
+      const item = plan.items.find((candidate) => candidate.matched && candidate.selected)
+        || plan.items.find((candidate) => candidate.matched);
       if (!item) {
         const dt = doc.createElement("dt");
         const dd = doc.createElement("dd");
@@ -1348,6 +1450,19 @@ echo "Done."
       return cell;
     }
 
+    const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+
+    function sourceCell(item, sortBy) {
+      const cell = pathCell(item.sourceRelativePath);
+      if (sortBy === "modified" || sortBy === "size") {
+        const detail = doc.createElement("span");
+        detail.className = "sort-value";
+        detail.textContent = sortBy === "modified" ? dateFormat.format(item.lastModified) : formatBytes(item.sizeBytes);
+        cell.appendChild(detail);
+      }
+      return cell;
+    }
+
     function renderPreview(plan) {
       els.previewBody.innerHTML = "";
 
@@ -1366,7 +1481,9 @@ echo "Done."
       plan.items.forEach((item) => {
         const row = doc.createElement("tr");
         const hasWarnings = item.warnings.length > 0 && item.errors.length === 0;
-        row.className = item.status === "ready" ? (hasWarnings ? "row-warning" : "row-ready") : "row-blocked";
+        const tone = item.status === "ready" ? (hasWarnings ? "warning" : "ready")
+          : item.status === "skipped" ? "skipped" : "blocked";
+        row.className = `row-${tone}`;
 
         const selectCell = doc.createElement("td");
         const checkbox = doc.createElement("input");
@@ -1378,7 +1495,7 @@ echo "Done."
 
         const statusCell = doc.createElement("td");
         const pill = doc.createElement("span");
-        pill.className = `status-pill ${item.status === "ready" ? (hasWarnings ? "warning" : "ready") : "blocked"}`;
+        pill.className = `status-pill ${tone}`;
         pill.textContent = STATUS_LABELS[item.status] || item.status;
         statusCell.appendChild(pill);
 
@@ -1391,7 +1508,7 @@ echo "Done."
         const messages = [...item.errors, ...item.warnings];
         messageCell.textContent = messages.join(" ") || "-";
 
-        row.append(selectCell, statusCell, pathCell(item.sourceRelativePath), pathCell(item.targetRelativePath), captureCell, messageCell);
+        row.append(selectCell, statusCell, sourceCell(item, plan.sortBy), pathCell(item.targetRelativePath), captureCell, messageCell);
         els.previewBody.appendChild(row);
       });
     }
@@ -1441,7 +1558,6 @@ echo "Done."
       const firstPath = browserFiles[0]?.webkitRelativePath || "";
       state.folderName = firstPath.includes("/") ? firstPath.split("/")[0] : "";
       state.files = browserFiles.map(createFileEntryFromBrowserFile);
-      state.files.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
       state.nestedCount = state.files.filter((file) => file.relativePath.includes("/")).length;
       state.selectedIds = new Set(state.files.map((file) => file.id));
       clearGeneratedScript();
@@ -1525,6 +1641,18 @@ echo "Done."
     }
 
     els.outputSchema.addEventListener("input", updateOutputSchema);
+    doc.querySelectorAll("[data-counter]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const field = els.outputSchema;
+        const name = button.dataset.counter;
+        const following = field.value.slice(field.selectionEnd);
+        const token = /^[A-Za-z0-9_]/.test(following) ? `@{${name}}` : `@${name}`;
+        field.setRangeText(token, field.selectionStart, field.selectionEnd, "end");
+        updateOutputSchema();
+        field.focus();
+      });
+    });
+
     els.keepFoldersButton.addEventListener("click", () => {
       els.outputSchema.value = "@dir/" + els.outputSchema.value;
       updateOutputSchema();
@@ -1635,6 +1763,8 @@ echo "Done."
     applyReplacementRulesToTargetPath,
     loadStoredSchemas,
     saveStoredSchemas,
+    loadStoredOrder,
+    saveStoredOrder,
     matchFilename,
     renderOutput
   };
