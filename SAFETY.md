@@ -13,9 +13,10 @@ stored on a server. The app handles filenames locally in the browser.
 Input schemas, output schemas, and replacement rules may be saved in browser
 storage on the same device for convenience.
 
-The browser usually does not expose the selected folder's absolute path, so the
-generated script uses relative filenames and assumes it is run from the target
-folder.
+The browser usually does not expose the selected folder's absolute path. The
+app removes the picker root once and shows source and target paths relative to
+that folder. Run the generated script from inside this same folder. A target
+without a folder path moves a nested file to the selected folder.
 
 ## Script Safety
 
@@ -37,16 +38,19 @@ validates the plan again and applies it.
 
 Before applying, the script checks:
 
-- sources exist
-- source and target names are not empty
-- targets are unique
+- sources exist and are regular files
+- source and target paths are relative and contain no empty, `.` or `..` segments
+- neither files nor any parent directories are symbolic links
+- sources and targets are unique within their respective lists
 - existing targets are not overwritten unless they are selected moving sources
-- target folders are valid relative paths
+- no target file is also needed as a target folder
 - existing target parents are directories
 - temporary names are available
 
-The app also blocks unsafe output names with strict cross-platform filename
-validation.
+The browser checks complete relative paths using the selected filesystem case
+setting. It considers every file reported by the picker, even when unchecked or
+excluded by the subfolder setting. It infers existing folders from these paths
+and checks every target folder and filename for cross-platform compatibility.
 
 ## Replacements
 
@@ -59,9 +63,8 @@ blocked. This keeps folder structure controlled by the output schema.
 
 ## Folder Creation
 
-When an output schema contains `/`, the rendered target becomes a relative path.
 The script creates missing target folders with `mkdir -p` only in `--force`
-mode, after validation and before file moves.
+mode, after validation and before file moves. It leaves source folders in place.
 
 Absolute paths, empty folder segments, `.` segments, and `..` segments are
 blocked.
@@ -78,6 +81,9 @@ B.mp4 -> A.mp4
 
 ## Known Limits
 
-The app only knows about files exposed by the browser picker. Hidden files or
-files outside the selected browser list may still exist in the folder, so the
-script revalidates before applying.
+The picker can omit hidden files and empty folders. The script revalidates
+on disk before applying and uses `mv -n` to refuse overwrites. Choose the
+filesystem case setting that matches the actual destination. Avoid changing
+the tree during execution. If a move fails midway, the script stops without
+rolling back previous moves. Check the printed plan and any `.rename_tmp_*`
+files in the selected folder before resuming.

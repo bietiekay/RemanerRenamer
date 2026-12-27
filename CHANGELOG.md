@@ -2,7 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed
+- Case-insensitive matching now covers input schemas and repeated captures.
+  Duplicate target errors identify a conflicting source and the preview
+  suggests an unused placeholder when it distinguishes the colliding files.
+
 ### Added
+- Recursive folder loading with an optional top-level filter, relative path
+  previews, folder captures in input schemas, and `@dir` and `@folder` output
+  variables for sorting files or preserving their folders.
+- Full-path conflict checks and Bash validation of nested sources, target
+  folders and symbolic links, with dry-run and file move tests.
 - In-app syntax guide modal with examples for placeholders, extension modes,
   folder output, and replacement rules.
 - Browser-saved input and output schemas in addition to existing replacement

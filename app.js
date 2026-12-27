@@ -5,12 +5,13 @@
     "app.title": "Schema Rename Script Generator",
     "folder.title": "Folder",
     "folder.choose": "Choose folder",
+    "folder.includeSubfolders": "Include subfolders",
     "schema.input.title": "Input schema",
-    "schema.input.label": "Existing filename pattern",
+    "schema.input.label": "Existing filename or relative path",
     "schema.output.title": "Output schema",
-    "schema.output.label": "New filename pattern",
+    "schema.output.label": "New path relative to the selected folder",
     "schema.extensionMode": "Extension mode",
-    "schema.caseSensitivity": "Filesystem case",
+    "schema.caseSensitivity": "Input & path case",
     "replacements.title": "Replacements",
     "capture.title": "Captured placeholders",
     "script.title": "Script",
@@ -21,9 +22,9 @@
   const DEFAULT_OUTPUT_SCHEMA = "%{c}%{b}%{a} - %{title}.@ext";
   const SCHEMA_STORAGE_KEY = "remanerRenamer.schemas.v1";
   const REPLACEMENT_STORAGE_KEY = "remanerRenamer.replacements.v1";
-  const SUPPORTED_SYSTEM_VARIABLES = new Set(["ext", "basename", "filename"]);
+  const SUPPORTED_SYSTEM_VARIABLES = new Set(["ext", "basename", "filename", "dir", "folder"]);
   const RESERVED_SYSTEM_VARIABLES = new Set(["n"]);
-  const INVALID_PATH_SEGMENT_CHARS = /[<>:"\\|?*\u0000-\u001f]/;
+  const INVALID_PATH_SEGMENT_CHARS = /[<>:"\\|?*\u0000-\u001f\u007f]/;
   const WINDOWS_RESERVED_NAMES = new Set([
     "CON",
     "PRN",
@@ -85,18 +86,14 @@
     return `${index}:${relativePath}`;
   }
 
-  function isNestedRelativePath(relativePath) {
-    const parts = String(relativePath || "").split("/").filter(Boolean);
-    return parts.length > 2;
-  }
-
   function createFileEntryFromName(name, options = {}) {
-    const parts = splitExtension(name);
+    const relativePath = options.relativePath ?? name;
+    const filename = getFilename(name);
+    const parts = splitExtension(filename);
     const index = options.index || 0;
-    const relativePath = options.relativePath || name;
     return {
       id: options.id || makeFileId(relativePath, index),
-      name,
+      name: filename,
       relativePath,
       basename: parts.basename,
       extension: parts.extension,
@@ -107,7 +104,9 @@
   }
 
   function createFileEntryFromBrowserFile(file, index) {
-    const relativePath = file.webkitRelativePath || file.name;
+    // The picker includes the selected folder. The script runs inside it.
+    const pickerPath = file.webkitRelativePath || file.name;
+    const relativePath = pickerPath.replace(/^(?!\.{1,2}\/)[^/]+\//, "");
     return createFileEntryFromName(file.name, {
       index,
       relativePath,
@@ -272,40 +271,52 @@
       }
     });
 
-    if (options.extensionMode === "preserve" && !outputParse.systemVariables.includes("ext")) {
-      warnings.push("Output schema does not include @ext; generated names may lose extensions.");
+    if (options.extensionMode === "preserve" && !preservesExtension(outputParse)) {
+      warnings.push("Include @ext or @filename to keep the original extension.");
     }
 
     return { errors, warnings };
   }
 
-  function buildMatcher(tokens) {
+  function preservesExtension(outputParse) {
+    return outputParse.systemVariables.includes("ext") || outputParse.systemVariables.includes("filename");
+  }
+
+  function buildMatcher(tokens, caseSensitivity = "insensitive") {
     const captureOrder = [];
     let pattern = "^";
+    let matchesPath = false;
 
     tokens.forEach((token) => {
       if (token.type === "literal") {
         pattern += escapeRegex(token.value);
+        if (token.value.includes("/")) matchesPath = true;
       } else if (token.type === "placeholder") {
         captureOrder.push(token.name);
-        pattern += "(.+?)";
+        pattern += "([^/]+?)";
       }
     });
 
     pattern += "$";
-    return { regex: new RegExp(pattern), captureOrder };
+    const flags = caseSensitivity === "insensitive" ? "iu" : "u";
+    return { regex: new RegExp(pattern, flags), captureOrder, matchesPath, caseSensitivity };
   }
 
-  function matchFilename(file, inputTokens, extensionMode) {
-    const valueToMatch = extensionMode === "fullFilename" ? file.name : file.basename;
-    const matcher = buildMatcher(inputTokens);
+  function matchFilename(file, inputTokens, extensionMode, caseSensitivity) {
+    return matchFile(file, buildMatcher(inputTokens, caseSensitivity), extensionMode);
+  }
+
+  function matchFile(file, matcher, extensionMode) {
+    const filename = extensionMode === "fullFilename" ? file.name : file.basename;
+    const dir = matcher.matchesPath ? getDirectory(file.relativePath) : "";
+    const valueToMatch = dir ? `${dir}/${filename}` : filename;
     const match = valueToMatch.match(matcher.regex);
 
     if (!match) {
       return {
         matched: false,
         captures: {},
-        error: "Filename does not match the input schema."
+        error: matcher.matchesPath ? "Path does not match the input schema." : "Filename does not match the input schema."
       };
     }
 
@@ -313,7 +324,10 @@
     for (let i = 0; i < matcher.captureOrder.length; i += 1) {
       const name = matcher.captureOrder[i];
       const value = match[i + 1];
-      if (Object.prototype.hasOwnProperty.call(captures, name) && captures[name] !== value) {
+      if (Object.prototype.hasOwnProperty.call(captures, name)) {
+        if (normalizeCase(captures[name], matcher.caseSensitivity) === normalizeCase(value, matcher.caseSensitivity)) {
+          continue; // Keep the original spelling of the first capture.
+        }
         return {
           matched: false,
           captures: {},
@@ -327,22 +341,36 @@
   }
 
   function getSystemVariables(file) {
+    const dir = getDirectory(file.relativePath);
     return {
       ext: file.extension,
       basename: file.basename,
-      filename: file.name
+      filename: file.name,
+      dir,
+      folder: getFilename(dir)
     };
   }
 
   function renderOutput(tokens, captures, systemVariables) {
     let output = "";
-    tokens.forEach((token) => {
+    let skipSeparator = false;
+    tokens.forEach((token, index) => {
       if (token.type === "literal") {
-        output += token.value;
+        output += skipSeparator ? token.value.slice(1) : token.value;
+        skipSeparator = false;
       } else if (token.type === "placeholder") {
         output += captures[token.name] || "";
       } else if (token.type === "systemVariable") {
-        output += systemVariables[token.name] || "";
+        const value = systemVariables[token.name] || "";
+        // For a root file, omit a standalone @dir/ or @folder/ only.
+        // Never trim slashes from the rendered path, which could hide invalid input.
+        if (!value && (token.name === "dir" || token.name === "folder")) {
+          const previous = tokens[index - 1];
+          const next = tokens[index + 1];
+          skipSeparator = (!previous || (previous.type === "literal" && previous.value.endsWith("/")))
+            && next?.type === "literal" && next.value.startsWith("/");
+        }
+        output += value;
       }
     });
     return output;
@@ -458,29 +486,32 @@
     return errors;
   }
 
-  function getTargetDirectory(targetPath) {
-    const value = String(targetPath || "");
+  function getDirectory(path) {
+    const value = String(path || "");
     const slashIndex = value.lastIndexOf("/");
     return slashIndex === -1 ? "" : value.slice(0, slashIndex);
   }
 
-  function getTargetFilename(targetPath) {
-    const value = String(targetPath || "");
+  function getFilename(path) {
+    const value = String(path || "");
     const slashIndex = value.lastIndexOf("/");
     return slashIndex === -1 ? value : value.slice(slashIndex + 1);
   }
 
-  function hasControlCharacters(value) {
-    return /[\u0000-\u001f]/.test(String(value));
+  function isSafeSourcePath(path, filename) {
+    return getFilename(path) === filename
+      && !/[\\\u0000-\u001f\u007f]/.test(path)
+      && !/^[a-z]:\//i.test(path)
+      && !path.split("/").some((part) => !part || part === "." || part === "..");
   }
 
   function normalizeCase(value, caseSensitivity) {
-    return caseSensitivity === "insensitive" ? String(value).toLocaleLowerCase() : String(value);
+    return caseSensitivity === "insensitive" ? String(value).normalize("NFC").toLowerCase() : String(value);
   }
 
   function createBasePlanItems(files, inputParse, outputParse, request, schemaErrors) {
     const items = [];
-    const replacements = normalizeReplacementRules(request.replacements);
+    const matcher = buildMatcher(inputParse.tokens, request.caseSensitivity);
 
     files.forEach((file) => {
       const selected = file.selected !== false;
@@ -488,7 +519,7 @@
         id: file.id,
         selected,
         sourceName: file.name,
-        sourceRelativePath: file.name,
+        sourceRelativePath: file.relativePath ?? file.name,
         targetName: null,
         rawTargetRelativePath: null,
         targetRelativePath: null,
@@ -507,14 +538,14 @@
         return;
       }
 
-      if (hasControlCharacters(file.name)) {
-        item.errors.push("Source filename contains control characters and cannot be scripted in v1.");
+      if (!isSafeSourcePath(item.sourceRelativePath, file.name)) {
+        item.errors.push("Unsafe source path. Use a relative file path without empty, . or .. segments, backslashes or control characters.");
         item.status = "invalidOutput";
         items.push(item);
         return;
       }
 
-      const match = matchFilename(file, inputParse.tokens, request.extensionMode);
+      const match = matchFile(file, matcher, request.extensionMode);
       if (!match.matched) {
         item.errors.push(match.error);
         item.status = "notMatched";
@@ -525,8 +556,8 @@
       item.matched = true;
       item.captures = match.captures;
       item.rawTargetRelativePath = renderOutput(outputParse.tokens, item.captures, item.systemVariables);
-      item.targetRelativePath = applyReplacementRulesToTargetPath(item.rawTargetRelativePath, replacements);
-      item.targetName = getTargetFilename(item.targetRelativePath);
+      item.targetRelativePath = applyReplacementRulesToTargetPath(item.rawTargetRelativePath, request.replacements);
+      item.targetName = getFilename(item.targetRelativePath);
 
       const targetPathErrors = validateTargetPath(item.targetRelativePath);
       if (targetPathErrors.length > 0) {
@@ -536,11 +567,11 @@
         item.status = "ready";
       }
 
-      if (request.extensionMode === "preserve" && !outputParse.systemVariables.includes("ext")) {
+      if (request.extensionMode === "preserve" && !preservesExtension(outputParse)) {
         item.warnings.push("Output does not include @ext.");
       }
 
-      if (item.targetRelativePath === item.sourceName) {
+      if (item.targetRelativePath === item.sourceRelativePath) {
         item.warnings.push("Target name is unchanged.");
       }
 
@@ -550,90 +581,125 @@
     return items;
   }
 
+  function parentDirectories(path) {
+    const parents = [];
+    for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
+      parents.push(path.slice(0, i));
+    }
+    return parents;
+  }
+
+  function indexPaths(entries, key, getPath = (path) => path) {
+    const files = new Map();
+    const directories = new Set();
+    for (const entry of entries) {
+      const path = getPath(entry);
+      const fileKey = key(path);
+      if (!files.has(fileKey)) files.set(fileKey, []);
+      files.get(fileKey).push(entry);
+      for (const parent of parentDirectories(path)) directories.add(key(parent));
+    }
+    return { files, directories };
+  }
+
   function applyConflictDetection(items, files, caseSensitivity) {
-    const selectedCandidates = items.filter((item) => item.selected && item.matched && item.errors.length === 0 && item.targetRelativePath !== null);
-    const exactTargetGroups = new Map();
-    const foldedTargetGroups = new Map();
-    const fileByName = new Map();
-    const movingSourceNames = new Set();
+    const key = (path) => normalizeCase(path, caseSensitivity);
+    const candidates = items.filter((item) => item.selected && item.status === "ready");
+    // Include all picker files, even when subfolders are hidden or rows are unchecked.
+    const existing = indexPaths(files.map((file) => file.relativePath ?? file.name), key);
+    const planned = indexPaths(candidates, key, (item) => item.targetRelativePath);
+    const duplicateGroups = [];
+    const waitingForSource = new Map();
 
-    files.forEach((file) => {
-      fileByName.set(file.name, file);
-    });
-
-    selectedCandidates.forEach((item) => {
-      if (item.targetRelativePath !== item.sourceName) {
-        movingSourceNames.add(item.sourceName);
+    for (const group of planned.files.values()) {
+      if (group.length < 2) continue;
+      duplicateGroups.push(group);
+      const exact = group.every((item) => item.targetRelativePath === group[0].targetRelativePath);
+      const reason = exact ? "Duplicate output target" : "Targets collide in case-insensitive mode";
+      const more = group.length > 2 ? ` and ${group.length - 2} more` : "";
+      for (const item of group) {
+        const other = item === group[0] ? group[1] : group[0];
+        item.errors.push(`${reason}. Conflicts with “${other.sourceRelativePath}”${more}.`);
+        item.status = "conflict";
       }
-
-      const exactKey = item.targetRelativePath;
-      const foldedKey = normalizeCase(item.targetRelativePath, "insensitive");
-      if (!exactTargetGroups.has(exactKey)) exactTargetGroups.set(exactKey, []);
-      if (!foldedTargetGroups.has(foldedKey)) foldedTargetGroups.set(foldedKey, []);
-      exactTargetGroups.get(exactKey).push(item);
-      foldedTargetGroups.get(foldedKey).push(item);
-    });
-
-    exactTargetGroups.forEach((group) => {
-      if (group.length > 1) {
-        group.forEach((item) => {
-          item.errors.push(`Duplicate output target: ${item.targetRelativePath}.`);
-          item.status = "conflict";
-        });
-      }
-    });
-
-    if (caseSensitivity === "insensitive") {
-      foldedTargetGroups.forEach((group) => {
-        const exactNames = uniqueArray(group.map((item) => item.targetRelativePath));
-        if (exactNames.length > 1) {
-          group.forEach((item) => {
-            item.errors.push(`Case-insensitive duplicate target: ${item.targetRelativePath}.`);
-            item.status = "conflict";
-          });
-        }
-      });
     }
 
-    selectedCandidates.forEach((item) => {
-      if (item.errors.length > 0) return;
+    for (const item of candidates) {
+      if (item.status === "conflict") continue;
+      const source = item.sourceRelativePath;
+      const target = item.targetRelativePath;
+      const targetKey = key(target);
 
-      const targetDirectory = getTargetDirectory(item.targetRelativePath);
-      const topLevelTargetFolder = targetDirectory.split("/")[0];
-      if (topLevelTargetFolder && fileByName.has(topLevelTargetFolder)) {
-        item.errors.push(`Target folder conflicts with an existing file: ${topLevelTargetFolder}.`);
+      if (existing.files.get(key(source)).length > 1) {
+        item.errors.push(`Ambiguous source path for the selected filesystem case: ${source}.`);
+        item.status = "conflict";
+        continue;
+      }
+
+      const parents = parentDirectories(target);
+      const plannedFile = parents.find((parent) => planned.files.has(key(parent)));
+      if (plannedFile || planned.directories.has(targetKey)) {
+        item.errors.push(`Output would be both a file and a folder: ${plannedFile || target}.`);
+        item.status = "conflict";
+        continue;
+      }
+
+      const existingFile = parents.find((parent) => existing.files.has(key(parent)));
+      if (existingFile || existing.directories.has(targetKey)) {
+        item.errors.push(existingFile
+          ? `Target folder conflicts with an existing file: ${existingFile}.`
+          : `Target is an existing folder: ${target}.`);
         item.status = "wouldOverwrite";
+        continue;
       }
 
-      const existingExact = targetDirectory ? null : fileByName.get(item.targetRelativePath);
-      if (existingExact && existingExact.name !== item.sourceName) {
-        if (movingSourceNames.has(existingExact.name)) {
-          item.warnings.push("Target is currently another selected source; the script uses temporary names.");
-        } else {
-          item.errors.push(`Target already exists in the selected folder: ${item.targetRelativePath}.`);
-          item.status = "wouldOverwrite";
-        }
+      const occupants = existing.files.get(targetKey) || [];
+      if (occupants.length > 1) {
+        item.errors.push(`Multiple files occupy the target path: ${target}.`);
+        item.status = "wouldOverwrite";
+      } else if (occupants.length && occupants[0] !== source) {
+        waitingForSource.set(occupants[0], item);
+      } else if (source !== target && key(source) === targetKey) {
+        item.warnings.push("Case-only rename will be applied through a temporary name.");
       }
+    }
 
-      if (caseSensitivity === "insensitive") {
-        const foldedTarget = normalizeCase(item.targetRelativePath, "insensitive");
-        const caseMatch = targetDirectory
-          ? null
-          : files.find((file) => normalizeCase(file.name, "insensitive") === foldedTarget && file.name !== item.sourceName);
-        if (caseMatch && !movingSourceNames.has(caseMatch.name)) {
-          item.errors.push(`Target conflicts with existing filename by case only: ${caseMatch.name}.`);
-          item.status = "wouldOverwrite";
-        }
+    // A blocked move also blocks every move waiting for it. Cycles can still
+    // proceed because the script moves every source to a temporary path first.
+    const moving = new Set(candidates
+      .filter((item) => item.status === "ready" && item.sourceRelativePath !== item.targetRelativePath)
+      .map((item) => item.sourceRelativePath));
+    const occupied = Array.from(waitingForSource.keys()).filter((path) => !moving.has(path));
+    while (occupied.length) {
+      const path = occupied.pop();
+      const item = waitingForSource.get(path);
+      waitingForSource.delete(path);
+      item.errors.push(`Target already exists in the selected folder: ${path}.`);
+      item.status = "wouldOverwrite";
+      if (waitingForSource.has(item.sourceRelativePath)) occupied.push(item.sourceRelativePath);
+    }
+    for (const item of waitingForSource.values()) {
+      item.warnings.push("Another selected file occupies this path. The script uses temporary names.");
+    }
+    return duplicateGroups;
+  }
 
-        if (normalizeCase(item.sourceName, "insensitive") === foldedTarget && item.sourceName !== item.targetRelativePath) {
-          item.warnings.push("Case-only rename will be applied through a temporary name.");
-        }
-      }
-
-      if (item.errors.length === 0) {
-        item.status = "ready";
-      }
-    });
+  function describeDuplicateTargets(groups, inputParse, outputParse, replacements, caseSensitivity) {
+    if (!groups.length) return "";
+    const count = groups.reduce((sum, group) => sum + group.length, 0);
+    const summary = groups.length === 1
+      ? `${count} selected files share one target path.`
+      : `${count} selected files share ${groups.length} target paths.`;
+    // Suggest an omitted capture only when it distinguishes each colliding group.
+    const distinct = inputParse.placeholders.find((name) =>
+      !outputParse.placeholders.includes(name) && groups.every((group) => {
+        const values = group.map((item) => applyReplacementRulesToSegment(item.captures[name], replacements));
+        return values.every((value) => validatePathSegment(value, "Folder").length === 0)
+          && new Set(values.map((value) => normalizeCase(value, caseSensitivity))).size === group.length;
+      }));
+    return distinct
+      ? `${summary} Try adding %{${distinct}} to the output schema.`
+      : `${summary} Use distinct paths or select only one file per target.`;
   }
 
   function summarizePlan(items, schemaErrors, schemaWarnings) {
@@ -690,10 +756,13 @@
       schemaErrors.push("Output schema is required.");
     }
 
-    const items = createBasePlanItems(files, inputParse, outputParse, { extensionMode, replacements }, schemaErrors);
-    if (schemaErrors.length === 0) {
-      applyConflictDetection(items, files, caseSensitivity);
-    }
+    const inScope = request.includeSubfolders === false
+      ? files.filter((file) => !getDirectory(file.relativePath))
+      : files;
+    const items = createBasePlanItems(inScope, inputParse, outputParse, { extensionMode, replacements, caseSensitivity }, schemaErrors);
+    const duplicates = schemaErrors.length ? [] : applyConflictDetection(items, files, caseSensitivity);
+    const validation = summarizePlan(items, schemaErrors, schemaWarnings);
+    validation.duplicateMessage = describeDuplicateTargets(duplicates, inputParse, outputParse, replacements, caseSensitivity);
 
     return {
       createdAt: new Date().toISOString(),
@@ -703,7 +772,7 @@
       extensionMode,
       caseSensitivity,
       items,
-      validation: summarizePlan(items, schemaErrors, schemaWarnings),
+      validation,
       inputTokens: inputParse.tokens,
       outputTokens: outputParse.tokens
     };
@@ -718,9 +787,22 @@
     if (items.length === 0) {
       throw new Error("No selected ready files to include in the script.");
     }
+    if (plan.items.some((item) => item.selected && item.status !== "ready")) {
+      throw new Error("Resolve all selected errors before generating the script.");
+    }
 
-    const oldNames = items.map((item) => item.sourceName);
+    const oldNames = items.map((item) => item.sourceRelativePath);
     const newNames = items.map((item) => item.targetRelativePath);
+    // A swap may target a different spelling of another moving source.
+    const movingRows = new Map();
+    oldNames.forEach((name, index) => {
+      if (name !== newNames[index]) movingRows.set(normalizeCase(name, "insensitive"), index);
+    });
+    const aliases = [];
+    newNames.forEach((name, index) => {
+      const row = movingRows.get(normalizeCase(name, "insensitive"));
+      if (row !== undefined && row !== index && oldNames[row] !== name) aliases.push(`[${index}]=${row}`);
+    });
     const oldArray = oldNames.map((name) => `  ${shellQuote(name)}`).join("\n");
     const newArray = newNames.map((name) => `  ${shellQuote(name)}`).join("\n");
     const generatedAt = plan.createdAt || new Date().toISOString();
@@ -730,7 +812,7 @@ set -euo pipefail
 
 # Schema Rename Script
 # Generated: ${generatedAt}
-# Run from the folder containing the selected files.
+# Run from the root folder selected in the browser.
 # Dry-run:
 #   bash rename.sh
 # Apply:
@@ -759,6 +841,8 @@ NEW_NAMES=(
 ${newArray}
 )
 
+# Alternate source row for case-only aliases in swaps, indexed from zero.
+ALIAS_ROWS=(${aliases.join(" ")})
 COUNT="\${#OLD_NAMES[@]}"
 
 print_header() {
@@ -771,116 +855,86 @@ print_header() {
   echo
 }
 
-is_moving_source() {
-  local candidate="$1"
-  local i
-  for ((i = 0; i < COUNT; i++)); do
-    if [[ "\${OLD_NAMES[$i]}" == "$candidate" && "\${OLD_NAMES[$i]}" != "\${NEW_NAMES[$i]}" ]]; then
-      return 0
+validate_path() {
+  local path="$1" kind="$2" rest="$1" parent=""
+  # Surrounding slashes also catch absolute paths and trailing separators.
+  case "/$path/" in
+    *//*|*/./*|*/../*|*\\\\*|/[a-zA-Z]:/*|*[[:cntrl:]]*)
+      echo "Unsafe $kind path: $path" >&2
+      exit 1
+      ;;
+  esac
+
+  while [[ "$rest" == */* ]]; do
+    parent="$parent\${rest%%/*}"
+    if [[ -L "$parent" || ( -e "$parent" && ! -d "$parent" ) ]]; then
+      echo "Unsafe $kind parent: $parent" >&2
+      exit 1
     fi
+    parent="$parent/"
+    rest="\${rest#*/}"
   done
-  return 1
+  if [[ -L "$path" ]]; then
+    echo "Refusing symbolic link: $path" >&2
+    exit 1
+  fi
+}
+
+is_case_only_rename() {
+  local links
+  [[ "$1" -ef "$2" ]] || return 1
+  (shopt -s nocasematch; [[ "$1" == "$2" ]]) || return 1
+  # Different hard links can also refer to the same file.
+  links="$(stat -c %h "./$1" 2>/dev/null)" || links="$(stat -f %l "./$1")"
+  [[ "$links" == 1 ]]
 }
 
 validate_plan() {
-  local i j old new other_new
-
-  if [[ "$COUNT" -eq 0 ]]; then
-    echo "No rename pairs are present." >&2
+  local i old new occupied source_row
+  if [[ "$COUNT" -eq 0 || "$COUNT" -ne "\${#NEW_NAMES[@]}" ]]; then
+    echo "Invalid number of rename pairs." >&2
     exit 1
   fi
 
+  # Control characters (including tabs) are rejected before emitting each row.
   for ((i = 0; i < COUNT; i++)); do
     old="\${OLD_NAMES[$i]}"
     new="\${NEW_NAMES[$i]}"
-
-    if [[ -z "$old" || -z "$new" ]]; then
-      echo "Empty source or target at row $((i + 1))." >&2
+    validate_path "$old" source
+    validate_path "$new" target
+    if [[ ! -f "$old" ]]; then
+      echo "Missing or non-regular source: $old" >&2
       exit 1
     fi
-
-    validate_relative_target "$new"
-    validate_target_directory "$new"
-
-    if [[ ! -e "$old" ]]; then
-      echo "Missing source: $old" >&2
-      exit 1
+    occupied=0
+    source_row="\${ALIAS_ROWS[$i]:-$i}"
+    if [[ "$old" != "$new" && -e "$new" ]] && ! is_case_only_rename "\${OLD_NAMES[$source_row]}" "$new"; then
+      occupied=1
     fi
-
-    for ((j = i + 1; j < COUNT; j++)); do
-      other_new="\${NEW_NAMES[$j]}"
-      if [[ "$new" == "$other_new" ]]; then
-        echo "Duplicate target in script: $new" >&2
-        exit 1
-      fi
-    done
-
-    if [[ "$old" != "$new" && -e "$new" ]] && ! is_moving_source "$new"; then
-      echo "Target already exists: $new" >&2
-      exit 1
-    fi
-  done
-}
-
-validate_relative_target() {
-  local path="$1" component
-
-  if [[ -z "$path" ]]; then
-    echo "Empty target path." >&2
-    exit 1
-  fi
-  if [[ "$path" == /* ]]; then
-    echo "Target must be relative: $path" >&2
-    exit 1
-  fi
-  if [[ "$path" == */ ]]; then
-    echo "Target must end with a filename: $path" >&2
-    exit 1
-  fi
-  if [[ "$path" == *"//"* ]]; then
-    echo "Target contains an empty folder segment: $path" >&2
-    exit 1
-  fi
-
-  IFS='/' read -ra TARGET_PARTS <<< "$path"
-  for component in "\${TARGET_PARTS[@]}"; do
-    if [[ "$component" == "." || "$component" == ".." ]]; then
-      echo "Target cannot contain . or .. segments: $path" >&2
-      exit 1
-    fi
-  done
-}
-
-target_dir() {
-  local path="$1"
-  if [[ "$path" == */* ]]; then
-    printf '%s\\n' "\${path%/*}"
-  else
-    printf '\\n'
-  fi
-}
-
-validate_target_directory() {
-  local path="$1" dir component prefix
-  dir="$(target_dir "$path")"
-  if [[ -z "$dir" ]]; then
-    return 0
-  fi
-
-  prefix=""
-  IFS='/' read -ra DIR_PARTS <<< "$dir"
-  for component in "\${DIR_PARTS[@]}"; do
-    if [[ -z "$prefix" ]]; then
-      prefix="$component"
-    else
-      prefix="$prefix/$component"
-    fi
-
-    if [[ -e "$prefix" && ! -d "$prefix" ]]; then
-      echo "Target parent is not a directory: $prefix" >&2
-      exit 1
-    fi
-  done
+    printf '%s\\t%s\\t%s\\n' "$old" "$new" "$occupied"
+  done | LC_ALL=C awk -F '\\t' '
+    {
+      if ($1 in sources) { print "Duplicate source: " $1; exit 1 }
+      if ($2 in targets) { print "Duplicate target: " $2; exit 1 }
+      sources[$1] = 1
+      targets[$2] = $3
+    }
+    END {
+      for (path in targets) {
+        if (targets[path] && !(path in sources)) {
+          print "Target already exists: " path
+          exit 1
+        }
+        parent = path
+        while (sub("/[^/]*$", "", parent)) {
+          if (parent in targets) {
+            print "Target required as both file and folder: " parent
+            exit 1
+          }
+        }
+      }
+    }
+  ' >&2
 }
 
 print_plan() {
@@ -901,7 +955,7 @@ prepare_temp_names() {
 
   for ((i = 0; i < COUNT; i++)); do
     tmp=".rename_tmp_\${RUN_ID}_$i"
-    if [[ -e "$tmp" ]]; then
+    if [[ -e "$tmp" || -L "$tmp" ]]; then
       echo "Temporary file already exists: $tmp" >&2
       exit 1
     fi
@@ -910,14 +964,31 @@ prepare_temp_names() {
 }
 
 ensure_target_directories() {
-  local i dir
-
-  for ((i = 0; i < COUNT; i++)); do
-    dir="$(target_dir "\${NEW_NAMES[$i]}")"
-    if [[ -n "$dir" ]]; then
-      mkdir -p -- "$dir"
+  local path dir
+  for path in "\${NEW_NAMES[@]}"; do
+    if [[ "$path" == */* ]]; then
+      dir="\${path%/*}"
+      if [[ ! -d "$dir" ]]; then
+        mkdir -p -- "$dir"
+      fi
     fi
   done
+}
+
+move_file() {
+  local from="$1" to="$2"
+  validate_path "$from" source
+  validate_path "$to" target
+  if [[ ! -f "$from" || -e "$to" ]]; then
+    echo "Cannot safely move $from to $to." >&2
+    exit 1
+  fi
+  mv -n -- "$from" "$to"
+  # Some mv versions report success when -n skips a file.
+  if [[ -e "$from" || -L "$from" ]]; then
+    echo "Move skipped: $from to $to." >&2
+    exit 1
+  fi
 }
 
 print_header
@@ -944,7 +1015,7 @@ for ((i = 0; i < COUNT; i++)); do
   new="\${NEW_NAMES[$i]}"
   tmp="\${TMP_NAMES[$i]}"
   if [[ "$old" != "$new" ]]; then
-    mv -- "$old" "$tmp"
+    move_file "$old" "$tmp"
   fi
 done
 
@@ -954,7 +1025,7 @@ for ((i = 0; i < COUNT; i++)); do
   new="\${NEW_NAMES[$i]}"
   tmp="\${TMP_NAMES[$i]}"
   if [[ "$old" != "$new" ]]; then
-    mv -- "$tmp" "$new"
+    move_file "$tmp" "$new"
   fi
 done
 
@@ -1056,7 +1127,8 @@ echo "Done."
     const storedSchemas = loadStoredSchemas(storage);
     const state = {
       files: [],
-      ignoredNestedCount: 0,
+      folderName: "",
+      nestedCount: 0,
       inputSchema: storedSchemas.inputSchema,
       outputSchema: storedSchemas.outputSchema,
       extensionMode: "preserve",
@@ -1068,11 +1140,14 @@ echo "Done."
 
     const els = {
       folderInput: doc.getElementById("folderInput"),
+      includeSubfolders: doc.getElementById("includeSubfolders"),
       folderSummary: doc.getElementById("folderSummary"),
       folderNotice: doc.getElementById("folderNotice"),
       headerStatus: doc.getElementById("headerStatus"),
       inputSchema: doc.getElementById("inputSchema"),
       outputSchema: doc.getElementById("outputSchema"),
+      moveNotice: doc.getElementById("moveNotice"),
+      keepFoldersButton: doc.getElementById("keepFoldersButton"),
       syntaxHelpLink: doc.getElementById("syntaxHelpLink"),
       syntaxHelpModal: doc.getElementById("syntaxHelpModal"),
       syntaxHelpCloseButton: doc.getElementById("syntaxHelpCloseButton"),
@@ -1103,9 +1178,10 @@ echo "Done."
     els.inputSchema.value = state.inputSchema;
     els.outputSchema.value = state.outputSchema;
 
-    function getCurrentPlan() {
+    function getCurrentPlan({ selectAll = false } = {}) {
       return createRenamePlan({
-        files: state.files.map((file) => ({ ...file, selected: state.selectedIds.has(file.id) })),
+        files: state.files.map((file) => ({ ...file, selected: selectAll || state.selectedIds.has(file.id) })),
+        includeSubfolders: els.includeSubfolders.checked,
         inputSchema: state.inputSchema,
         outputSchema: state.outputSchema,
         extensionMode: state.extensionMode,
@@ -1144,6 +1220,9 @@ echo "Done."
         ...plan.validation.schemaErrors.map((text) => ({ type: "error", text })),
         ...plan.validation.schemaWarnings.map((text) => ({ type: "warning", text }))
       ];
+      if (plan.validation.duplicateMessage) {
+        messages.push({ type: "error", text: plan.validation.duplicateMessage });
+      }
 
       if (messages.length === 0) {
         const node = doc.createElement("div");
@@ -1168,7 +1247,7 @@ echo "Done."
         const dt = doc.createElement("dt");
         const dd = doc.createElement("dd");
         dt.textContent = "Waiting";
-        dd.textContent = state.files.length === 0 ? "Choose a folder." : "No filenames match yet.";
+        dd.textContent = state.files.length === 0 ? "Choose a folder." : "No matching files.";
         els.capturePreview.append(dt, dd);
         return;
       }
@@ -1255,6 +1334,20 @@ echo "Done."
       });
     }
 
+    function pathCell(path) {
+      const cell = doc.createElement("td");
+      cell.className = path ? "filename" : "muted";
+      const slash = path ? path.lastIndexOf("/") : -1;
+      if (slash !== -1) {
+        const prefix = doc.createElement("span");
+        prefix.className = "folder-path";
+        prefix.textContent = path.slice(0, slash + 1);
+        cell.appendChild(prefix);
+      }
+      cell.append(path ? path.slice(slash + 1) : "-");
+      return cell;
+    }
+
     function renderPreview(plan) {
       els.previewBody.innerHTML = "";
 
@@ -1262,7 +1355,9 @@ echo "Done."
         const row = doc.createElement("tr");
         const cell = doc.createElement("td");
         cell.colSpan = 6;
-        cell.textContent = "Choose a folder to begin.";
+        cell.textContent = state.files.length
+          ? "All files are in subfolders. Enable “Include subfolders” to see them."
+          : "Choose a folder to begin.";
         row.appendChild(cell);
         els.previewBody.appendChild(row);
         return;
@@ -1278,7 +1373,7 @@ echo "Done."
         checkbox.type = "checkbox";
         checkbox.checked = item.selected;
         checkbox.setAttribute("data-file-id", item.id);
-        checkbox.setAttribute("aria-label", `Include ${item.sourceName}`);
+        checkbox.setAttribute("aria-label", `Include ${item.sourceRelativePath}`);
         selectCell.appendChild(checkbox);
 
         const statusCell = doc.createElement("td");
@@ -1286,14 +1381,6 @@ echo "Done."
         pill.className = `status-pill ${item.status === "ready" ? (hasWarnings ? "warning" : "ready") : "blocked"}`;
         pill.textContent = STATUS_LABELS[item.status] || item.status;
         statusCell.appendChild(pill);
-
-        const oldCell = doc.createElement("td");
-        oldCell.className = "filename";
-        oldCell.textContent = item.sourceName;
-
-        const newCell = doc.createElement("td");
-        newCell.className = item.targetRelativePath ? "filename" : "muted";
-        newCell.textContent = item.targetRelativePath || "-";
 
         const captureCell = doc.createElement("td");
         captureCell.textContent = Object.entries(item.captures)
@@ -1304,19 +1391,22 @@ echo "Done."
         const messages = [...item.errors, ...item.warnings];
         messageCell.textContent = messages.join(" ") || "-";
 
-        row.append(selectCell, statusCell, oldCell, newCell, captureCell, messageCell);
+        row.append(selectCell, statusCell, pathCell(item.sourceRelativePath), pathCell(item.targetRelativePath), captureCell, messageCell);
         els.previewBody.appendChild(row);
       });
     }
 
     function renderSummaries(plan) {
-      const loadedText = `${state.files.length} top-level file${state.files.length === 1 ? "" : "s"} loaded`;
-      const ignoredText = state.ignoredNestedCount > 0 ? `, ${state.ignoredNestedCount} nested ignored` : "";
-      els.folderSummary.textContent = state.files.length ? `${loadedText}${ignoredText}` : "No files loaded";
+      const count = state.files.length;
+      els.folderSummary.textContent = count ? `${count} file${count === 1 ? "" : "s"} loaded` : "No files loaded";
       els.headerStatus.textContent = state.files.length ? `${plan.validation.selectedFiles} selected / ${state.files.length} loaded` : "No files loaded";
-      els.folderNotice.textContent = state.ignoredNestedCount > 0
-        ? `${state.ignoredNestedCount} nested file${state.ignoredNestedCount === 1 ? " was" : "s were"} ignored for v1.`
-        : "Top-level files only in v1.";
+      const root = state.folderName ? `“${state.folderName}”` : "the selected folder";
+      const scope = els.includeSubfolders.checked ? "Including" : "Excluding";
+      els.folderNotice.textContent = `Paths start inside ${root}.` + (state.nestedCount
+        ? ` ${scope} ${state.nestedCount} file${state.nestedCount === 1 ? "" : "s"} in subfolders.`
+        : "");
+      els.moveNotice.hidden = state.outputSchema.includes("/") || !plan.items.some((item) =>
+        item.selected && item.systemVariables.dir && item.targetRelativePath && !item.targetRelativePath.includes("/"));
       els.planSummary.textContent = `${plan.validation.readyFiles} ready, ${plan.validation.unmatchedFiles} unmatched, ${plan.validation.conflictedFiles + plan.validation.invalidFiles} blocked, ${plan.validation.selectedFiles} selected.`;
       els.scriptSummary.textContent = state.lastScript ? `${getScriptItems(plan).length} rename pair${getScriptItems(plan).length === 1 ? "" : "s"} in script` : "No script generated";
       const enabledCount = state.replacements.filter((rule) => rule.enabled).length;
@@ -1328,7 +1418,7 @@ echo "Done."
       els.copyScriptButton.disabled = !state.lastScript;
       els.downloadScriptButton.disabled = !state.lastScript;
       els.selectReadyButton.disabled = plan.items.length === 0;
-      els.clearSelectionButton.disabled = state.selectedIds.size === 0;
+      els.clearSelectionButton.disabled = plan.validation.selectedFiles === 0;
       els.clearReplacementsButton.disabled = state.replacements.length === 0;
     }
 
@@ -1348,21 +1438,17 @@ echo "Done."
 
     els.folderInput.addEventListener("change", (event) => {
       const browserFiles = Array.from(event.target.files || []);
-      const topLevelFiles = [];
-      let ignoredNestedCount = 0;
+      const firstPath = browserFiles[0]?.webkitRelativePath || "";
+      state.folderName = firstPath.includes("/") ? firstPath.split("/")[0] : "";
+      state.files = browserFiles.map(createFileEntryFromBrowserFile);
+      state.files.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+      state.nestedCount = state.files.filter((file) => file.relativePath.includes("/")).length;
+      state.selectedIds = new Set(state.files.map((file) => file.id));
+      clearGeneratedScript();
+      render();
+    });
 
-      browserFiles.forEach((file, index) => {
-        const relativePath = file.webkitRelativePath || file.name;
-        if (isNestedRelativePath(relativePath)) {
-          ignoredNestedCount += 1;
-          return;
-        }
-        topLevelFiles.push(createFileEntryFromBrowserFile(file, index));
-      });
-
-      state.files = topLevelFiles;
-      state.ignoredNestedCount = ignoredNestedCount;
-      state.selectedIds = new Set(topLevelFiles.map((file) => file.id));
+    els.includeSubfolders.addEventListener("change", () => {
       clearGeneratedScript();
       render();
     });
@@ -1431,11 +1517,18 @@ echo "Done."
       render();
     });
 
-    els.outputSchema.addEventListener("input", () => {
+    function updateOutputSchema() {
       state.outputSchema = els.outputSchema.value;
       persistSchemas();
       clearGeneratedScript();
       render();
+    }
+
+    els.outputSchema.addEventListener("input", updateOutputSchema);
+    els.keepFoldersButton.addEventListener("click", () => {
+      els.outputSchema.value = "@dir/" + els.outputSchema.value;
+      updateOutputSchema();
+      els.outputSchema.focus();
     });
 
     els.syntaxHelpLink.addEventListener("click", (event) => {
@@ -1483,18 +1576,21 @@ echo "Done."
       render();
     });
 
-    els.selectReadyButton.addEventListener("click", () => {
-      const plan = getCurrentPlan();
-      state.selectedIds = new Set(plan.items.filter((item) => item.status === "ready").map((item) => item.id));
+    function selectVisibleItems(selectReady) {
+      // Check candidate rows together so clearing the selection cannot hide collisions.
+      for (const item of getCurrentPlan({ selectAll: selectReady }).items) {
+        if (selectReady && item.status === "ready") {
+          state.selectedIds.add(item.id);
+        } else {
+          state.selectedIds.delete(item.id);
+        }
+      }
       clearGeneratedScript();
       render();
-    });
+    }
 
-    els.clearSelectionButton.addEventListener("click", () => {
-      state.selectedIds = new Set();
-      clearGeneratedScript();
-      render();
-    });
+    els.selectReadyButton.addEventListener("click", () => selectVisibleItems(true));
+    els.clearSelectionButton.addEventListener("click", () => selectVisibleItems(false));
 
     els.generateScriptButton.addEventListener("click", () => {
       const plan = render();
@@ -1528,6 +1624,7 @@ echo "Done."
     validateReplacementRules,
     splitExtension,
     createFileEntryFromName,
+    createFileEntryFromBrowserFile,
     createRenamePlan,
     getScriptItems,
     generateRenameScript,

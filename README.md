@@ -26,13 +26,13 @@ The repository also includes a helper script for the same local server:
 ./start-server.sh
 ```
 
-1. Choose a folder.
-2. Enter an input schema for current filenames.
+1. Choose a folder. **Include subfolders** is on by default.
+2. Enter an input schema for current filenames or relative paths.
 3. Review captured placeholders.
-4. Enter an output schema for new filenames.
+4. Enter an output schema for the target paths, relative to the chosen folder.
 5. Review the preview table and deselect files that should not be included.
 6. Generate, copy, or download `rename.sh`.
-7. Run the script once without `--force`.
+7. Run the script inside the chosen folder once without `--force`.
 8. Run it again with `--force` only after reviewing the dry run.
 
 The browser remembers the input schema, output schema, and replacement rules on
@@ -50,6 +50,35 @@ bash rename.sh --force
 Placeholders can be written as `%name` or `%{name}`. Use the braced form when
 literal text immediately after the placeholder starts with a letter, number, or
 underscore.
+
+### Sort files from several subfolders
+
+Suppose you choose `Music` with these files. You can group them by year while
+keeping each album name and original filename.
+
+```text
+Input:  %{album}/%{year}/%{title}
+Output: %{year}/%{album}/@filename
+
+Live/2025/Track 01.mp3    -> 2025/Live/Track 01.mp3
+Live/2026/Track 01.mp3    -> 2026/Live/Track 01.mp3
+Studio/2026/Track 02.mp3  -> 2026/Studio/Track 02.mp3
+```
+
+Leave `Music/` out of both schemas. For mixed folder depths, use a filename
+input such as `%title` and choose the output that fits your goal.
+
+| Output | Result for `Live/2026/Track 01.mp3` |
+| --- | --- |
+| `@dir/%title - cleaned.@ext` | `Live/2026/Track 01 - cleaned.mp3` |
+| `By year/@folder/@filename` | `By year/2026/Track 01.mp3` |
+| `@ext/@filename` | `mp3/Track 01.mp3` |
+| `@filename` | `Track 01.mp3` in the selected folder |
+
+**A filename alone moves files to the selected folder.** Use **Keep original
+folders** to prefix your output with `@dir/`. Duplicate targets block the script
+until you change the schema or the selection. **Select ready** lets you work
+with matching files when other files have a different layout.
 
 ### Date parts
 
@@ -188,10 +217,13 @@ Start a local static server with:
 ./start-server.sh
 ```
 
-Run the logic tests with:
+Run the planner and generated script tests with Node.js and Bash. The script
+tests use disposable files in a temporary directory.
 
 ```bash
 node tests/logic.test.js
+node tests/nested.test.js
+node tests/script.test.js
 ```
 
 ## Safety
@@ -200,7 +232,8 @@ node tests/logic.test.js
   or stored on a server. The app handles filenames locally in the browser.
 - The browser app never writes to the filesystem.
 - The generated script validates sources and targets before applying.
-- The generated script creates target folders when output schemas contain `/`.
+- The generated script creates missing target folders. It leaves empty source
+  folders in place.
 - Replacement rules are previewed and validated before script generation.
 - The generated script does not silently overwrite targets.
 - Real renames happen only with `--force`.

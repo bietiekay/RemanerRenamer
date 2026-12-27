@@ -146,6 +146,24 @@ h2 {
   margin-top: 10px;
 }
 
+.folder-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.folder-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+#folderNotice {
+  overflow-wrap: anywhere;
+}
+
 .button {
   min-height: 38px;
   border: 1px solid transparent;
@@ -199,6 +217,23 @@ h2 {
 
 .text-link:hover {
   color: var(--accent);
+}
+
+button.text-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.schema-hint {
+  margin: -4px 0 12px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+#moveNotice {
+  margin-bottom: 8px;
 }
 
 .field-label,
@@ -381,6 +416,7 @@ select:focus,
 .status-pill {
   display: inline-flex;
   align-items: center;
+  white-space: nowrap;
   min-height: 28px;
   border-radius: 999px;
   padding: 4px 10px;
@@ -436,6 +472,11 @@ th {
   text-transform: uppercase;
 }
 
+th:nth-child(3),
+th:nth-child(4) {
+  width: 22%;
+}
+
 td {
   max-width: 280px;
   overflow-wrap: anywhere;
@@ -458,9 +499,19 @@ tbody tr.row-blocked {
 }
 
 .filename {
+  white-space: pre-wrap;
   font-family:
     "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
   font-size: 0.88rem;
+}
+
+.folder-path {
+  display: block;
+  color: var(--muted);
+}
+
+.preview-panel input[type="checkbox"] {
+  accent-color: var(--accent);
 }
 
 .muted {

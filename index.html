@@ -20,7 +20,7 @@
     <main class="app-shell">
       <section class="control-panel" aria-label="Rename controls">
         <div class="tool-section">
-          <p class="notice strong-notice">No data is uploaded to, processed by, or stored on a server. Only filenames are handled locally in your browser.</p>
+          <p class="notice strong-notice">File and folder names stay in your browser. The app reads no file contents and uploads nothing.</p>
         </div>
 
         <div class="tool-section">
@@ -31,8 +31,12 @@
           <div class="folder-row">
             <label class="button primary-button" for="folderInput" data-i18n="folder.choose">Choose folder</label>
             <input id="folderInput" class="visually-hidden" type="file" webkitdirectory directory multiple>
+            <label class="folder-toggle">
+              <input id="includeSubfolders" type="checkbox" checked>
+              <span data-i18n="folder.includeSubfolders">Include subfolders</span>
+            </label>
           </div>
-          <p class="notice" id="folderNotice">Top-level files only in v1.</p>
+          <p class="notice" id="folderNotice">All paths start inside the selected folder.</p>
         </div>
 
         <div class="tool-section">
@@ -40,8 +44,9 @@
             <h2 data-i18n="schema.input.title">Input schema</h2>
             <a id="syntaxHelpLink" class="text-link" href="#syntaxHelpModal">Syntax guide</a>
           </div>
-          <label class="field-label" for="inputSchema" data-i18n="schema.input.label">Existing filename pattern</label>
+          <label class="field-label" for="inputSchema" data-i18n="schema.input.label">Existing filename or relative path</label>
           <input id="inputSchema" class="text-input" type="text" autocomplete="off" spellcheck="false">
+          <p class="schema-hint">Match filenames at any depth, or capture folders with <code>%artist/%album/%title</code>.</p>
 
           <div class="split-fields">
             <label class="field-group" for="extensionMode">
@@ -52,7 +57,7 @@
               </select>
             </label>
             <label class="field-group" for="caseSensitivity">
-              <span data-i18n="schema.caseSensitivity">Filesystem case</span>
+              <span data-i18n="schema.caseSensitivity">Input &amp; path case</span>
               <select id="caseSensitivity">
                 <option value="insensitive">Case-insensitive</option>
                 <option value="sensitive">Case-sensitive</option>
@@ -65,8 +70,13 @@
           <div class="section-heading">
             <h2 data-i18n="schema.output.title">Output schema</h2>
           </div>
-          <label class="field-label" for="outputSchema" data-i18n="schema.output.label">New filename pattern</label>
+          <label class="field-label" for="outputSchema" data-i18n="schema.output.label">New path relative to the selected folder</label>
           <input id="outputSchema" class="text-input" type="text" autocomplete="off" spellcheck="false">
+          <p class="schema-hint">Use <code>/</code> to sort files into folders or <code>@dir/</code> to keep the original folders.</p>
+          <div class="message warning" id="moveNotice" hidden>
+            Files from subfolders will move to the selected folder.
+            <button type="button" class="text-link" id="keepFoldersButton">Keep original folders</button>
+          </div>
           <div class="message-list" id="schemaMessages" aria-live="polite"></div>
         </div>
 
@@ -104,7 +114,7 @@
             <button id="copyScriptButton" class="button secondary-button" type="button" disabled>Copy</button>
             <button id="downloadScriptButton" class="button secondary-button" type="button" disabled>Download rename.sh</button>
           </div>
-          <p class="notice strong-notice">Dry-run is the default. The generated script applies changes only with <code>--force</code>.</p>
+          <p class="notice strong-notice">Run the script from the folder you selected. It previews changes by default and applies them only with <code>--force</code>.</p>
           <textarea id="scriptPreview" class="script-preview" readonly spellcheck="false" aria-label="Generated rename script"></textarea>
         </div>
       </section>
@@ -128,8 +138,8 @@
               <tr>
                 <th scope="col">Use</th>
                 <th scope="col">Status</th>
-                <th scope="col">Old filename</th>
-                <th scope="col">New filename</th>
+                <th scope="col">Source path</th>
+                <th scope="col">Target path</th>
                 <th scope="col">Captures</th>
                 <th scope="col">Messages</th>
               </tr>
@@ -157,7 +167,7 @@
         <div class="modal-body">
           <section class="syntax-section">
             <h3>Placeholders</h3>
-            <p>Placeholders capture parts of the current filename and can be reused in the output schema.</p>
+            <p>Placeholders capture parts of the current filename or folder names. Reuse them in the output schema.</p>
             <pre><code>%name
 %{name}</code></pre>
             <p>Use braces when a placeholder touches literal letters, numbers, or underscores.</p>
@@ -168,7 +178,7 @@ Result: S16E05.mp4</code></pre>
 
           <section class="syntax-section">
             <h3>Literal text</h3>
-            <p>Text outside placeholders must appear exactly in the matched filename.</p>
+            <p>“Input &amp; path case” controls how the app matches literal text in filenames and folders and checks paths for conflicts. Case-insensitive matching accepts both <code>T06</code> and <code>t06</code>. Captured text keeps its original spelling.</p>
             <pre><code>Filename: 2026-05-01 - Das ist ein - Test.mp4
 Input:    %{year}-%{month}-%{day} - %{title} - %{suffix}
 Output:   %{day}%{month}%{year} - %{title}.@ext
@@ -181,8 +191,28 @@ Result:   01052026 - Das ist ein.mp4</code></pre>
             <p>System variables are available in output schemas.</p>
             <pre><code>@ext        original extension without dot
 @basename   original filename without extension
-@filename   original full filename</code></pre>
+@filename   original full filename
+@dir        original folder path (Artist/Album)
+@folder     immediate folder name (Album)</code></pre>
             <p>They can also be written with braces, such as <code>@{ext}</code>.</p>
+          </section>
+
+          <section class="syntax-section">
+            <h3>Reading and sorting subfolders</h3>
+            <p>Both paths start inside the selected folder. Without <code>/</code>, input matches filenames at any depth. With <code>/</code>, it matches the whole relative path. Each placeholder stays within one path segment.</p>
+            <pre><code>Source: Live/2026/Track 01.mp3
+Input:  %{album}/%{year}/%{title}
+Output: %{year}/%{album}/@filename
+Target: 2026/Live/Track 01.mp3</code></pre>
+            <p>A filename alone moves files to the selected folder. Use <code>@dir/</code> to keep each file in its folder. For files already at the top level, <code>@dir/</code> and <code>@folder/</code> are omitted.</p>
+            <pre><code>Input:  %title
+Output: @dir/%title - cleaned.@ext
+Target: Live/2026/Track 01 - cleaned.mp3</code></pre>
+            <p>Each selected file needs a unique target. If track numbers repeat on different discs, include the disc in the path.</p>
+            <pre><code>Source: Season 1/S1D2T06.mp4
+Input:  S%{season}D%{disc}T%{track}
+Output: @dir/Disc %{disc}/Track %{track}.@ext
+Target: Season 1/Disc 2/Track 06.mp4</code></pre>
           </section>
 
           <section class="syntax-section">

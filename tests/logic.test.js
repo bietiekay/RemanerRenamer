@@ -290,7 +290,7 @@ function planFor(names, options = {}) {
   assert.match(script, /--force/);
   assert.match(script, /Mode: DRY RUN/);
   assert.match(script, /mkdir -p --/);
-  assert.match(script, /mv --/);
+  assert.match(script, /mv -n --/);
   assert.match(script, /\.rename_tmp_/);
   assert.equal(shellQuote("John's File.mp4"), "'John'\\''s File.mp4'");
 }

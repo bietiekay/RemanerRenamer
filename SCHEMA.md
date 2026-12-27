@@ -1,7 +1,37 @@
 # Schema Syntax
 
-Schemas describe how existing filenames are read and how new filenames are
-rendered.
+Schemas describe how filenames and relative folder paths are read and rendered.
+
+## Folder input
+
+The selected folder is the root of both paths. **Include subfolders** loads
+files at any depth into the preview by default. Turn it off to work with
+top-level files only. Files outside the preview still count for conflicts.
+
+An input without `/` matches the filename at any depth. An input containing
+`/` matches the whole relative path, one segment per level. Each placeholder
+captures text within a single segment. Extension mode affects only the last
+segment, so a dot in a folder name is always part of that folder name.
+
+```text
+Selected folder: Music
+Source: Live/2026/Track 01.mp3
+Input:  %{album}/%{year}/%{title}
+Output: %{year}/%{album}/@filename
+Target: 2026/Live/Track 01.mp3
+```
+
+Here `%title` captures `Track 01` in preserve extension mode. A source at a
+different depth, such as `Live/Track 01.mp3`, does not match this input.
+
+## Input and path case
+
+The default **Case-insensitive** setting matches literal text in the input
+schema regardless of case, including folder names and extensions in full
+filename mode. For example, `Track %title` matches `track Live.mp3` and
+captures `Live`. **Case-sensitive** requires the original spelling. The same
+setting controls target conflict checks. Placeholder names and replacement
+rules remain case-sensitive.
 
 ## Placeholders
 
@@ -81,6 +111,8 @@ Output schemas can use system variables:
 @ext       original extension without dot
 @basename  original filename without extension
 @filename  original full filename
+@dir       original relative folder path (Live/2026)
+@folder    immediate containing folder name (2026)
 ```
 
 System variables can also be delimited with braces:
@@ -89,7 +121,14 @@ System variables can also be delimited with braces:
 @{ext}
 @{basename}
 @{filename}
+@{dir}
+@{folder}
 ```
+
+For top-level files, `@dir` and `@folder` are empty. When either variable
+forms a complete folder segment, its following slash is omitted too.
+For example, `Archive/@dir/@filename` maps `Track.mp3` to `Archive/Track.mp3`
+and `Live/2026/Track.mp3` to `Archive/Live/2026/Track.mp3`.
 
 `@n` is reserved for future conflict numbering and is not available in v1.
 
@@ -125,8 +164,20 @@ The generated script writes `%{t}.@ext` into the folder `%{d}` under the folder
 `%{a}`, relative to the selected folder. Missing folders are created by the
 script when it runs with `--force`.
 
-Folder output is transparent: no separate toggle is needed. It activates when
-the rendered output path contains `/`.
+All output paths start inside the selected folder. A filename alone moves
+files from subfolders to that top level. Prefix the output with `@dir/` to
+preserve the source folder path. Replacement rules still apply to each segment.
+
+If two discs both have a track 06, a target of `@dir/Track %{track}.@ext`
+can give both files the same path. Include the disc in the output to keep
+the targets distinct.
+
+```text
+Input:  S%{season}D%{disc}T%{track}
+Output: @dir/Disc %{disc}/Track %{track}.@ext
+Season 1/S1D1T06.mp4 -> Season 1/Disc 1/Track 06.mp4
+Season 1/S1D2T06.mp4 -> Season 1/Disc 2/Track 06.mp4
+```
 
 Safety rules:
 
@@ -172,5 +223,7 @@ value are invalid.
 
 - Adjacent input placeholders such as `%a%b` or `%{a}%{b}` are blocked because
   the capture split point is ambiguous.
-- Repeated placeholders are allowed only when repeated captures are identical.
-- Recursive folder renaming is deferred.
+- Repeated captures must match under the chosen case setting. The output uses
+  the spelling of the first occurrence.
+- The script moves individual files. It leaves the original directories in
+  place, including any that become empty.
